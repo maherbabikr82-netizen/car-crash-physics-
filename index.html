@@ -1,12 +1,827 @@
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>SoftBody Drive – Soft-Body Car Crash &amp; Driving Simulator</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
-</html>
+/*
+ * Build the original TypeScript game modules in the browser.
+ * The result is a single bundled JavaScript module loaded from a Blob URL.
+ */
+
+const REPOSITORY =
+  "https://raw.githubusercontent.com/maherbabikr82-netizen/car-crash-physics-/main/";
+
+const SOURCE_FILES = [
+  "game.ts",
+  "car.ts",
+  "softbody.ts",
+  "vehicles.ts",
+  "world.ts",
+  "physicsTuning.ts",
+  "hybridPhysics.ts",
+  "maps.ts",
+  "carvisual.ts",
+  "fx.ts",
+  "audio.ts",
+  "hud.ts",
+  "input.ts"
+];
+
+/*
+ * Complete hybridPhysics.ts supplied in this conversation.
+ * This replaces the truncated version currently published in the repository.
+ */
+const hybridPhysicsSource = String.raw`
+import * as THREE from "three";
+
+export type DebrisPartKind = "bumper" | "hood" | "door";
+
+export interface DebrisPart {
+  kind: DebrisPartKind;
+  mesh: THREE.Mesh;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  angularVelocity: THREE.Vector3;
+  rotation: THREE.Quaternion;
+  halfExtents: THREE.Vector3;
+  mass: number;
+  restitution: number;
+  friction: number;
+  age: number;
+  grounded: boolean;
+}
+
+const MAX_DEBRIS = 28;
+const GRAVITY = 9.81;
+
+export class HybridPhysicsSystem {
+  readonly root = new THREE.Group();
+  readonly bodies: DebrisPart[] = [];
+
+  constructor(private readonly scene: THREE.Scene) {
+    scene.add(this.root);
+  }
+
+  spawnPart(
+    kind: DebrisPartKind,
+    position: THREE.Vector3,
+    vehicleVelocity: THREE.Vector3,
+    impulseDirection: THREE.Vector3,
+    impactSpeed: number,
+    color: THREE.ColorRepresentation,
+  ) {
+    if (this.bodies.length >= MAX_DEBRIS) this.removeBody(0);
+
+    const dimensions = kind === "bumper"
+      ? new THREE.Vector3(1.55, 0.22, 0.18)
+      : kind === "hood"
+        ? new THREE.Vector3(1.25, 0.075, 0.95)
+        : new THREE.Vector3(0.075, 0.82, 0.92);
+
+    const mass = kind === "bumper" ? 8.5 : kind === "hood" ? 13 : 11;
+
+    const geometry = new THREE.BoxGeometry(
+      dimensions.x,
+      dimensions.y,
+      dimensions.z
+    );
+
+    const material = new THREE.MeshStandardMaterial({
+      color,
+      metalness: 0.58,
+      roughness: 0.38
+    });
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    this.root.add(mesh);
+
+    const dir = impulseDirection.clone();
+
+    if (dir.lengthSq() < 1e-8) {
+      dir.set(0, 0.25, 1);
+    }
+
+    dir.normalize();
+
+    const speedKick = THREE.MathUtils.clamp(
+      impactSpeed * 0.22,
+      1.2,
+      12
+    );
+
+    const velocity = vehicleVelocity.clone().addScaledVector(
+      dir,
+      speedKick
+    );
+
+    velocity.y += Math.min(4.5, impactSpeed * 0.08);
+
+    const body: DebrisPart = {
+      kind,
+      mesh,
+      position: position.clone().add(
+        new THREE.Vector3(0, 0.18, 0)
+      ),
+      velocity,
+      angularVelocity: new THREE.Vector3(
+        (Math.random() - 0.5) * 5,
+        (Math.random() - 0.5) * 7,
+        (Math.random() - 0.5) * 5
+      ),
+      rotation: new THREE.Quaternion(),
+      halfExtents: dimensions.multiplyScalar(0.5),
+      mass,
+      restitution: 0.16,
+      friction: 0.62,
+      age: 0,
+      grounded: false
+    };
+
+    body.mesh.position.copy(body.position);
+    this.bodies.push(body);
+
+    return body;
+  }
+
+  update(
+    dt: number,
+    groundHeight: (x: number, z: number) => number
+  ) {
+    const h = Math.min(dt, 1 / 60);
+
+    for (const b of this.bodies) {
+      b.age += h;
+
+      b.velocity.y -= GRAVITY * h;
+      b.position.addScaledVector(b.velocity, h);
+
+      this.integrateRotation(b, h);
+
+      const radius = b.halfExtents.length() * 0.58;
+      const floor =
+        groundHeight(b.position.x, b.position.z) +
+        radius * 0.28;
+
+      if (b.position.y < floor) {
+        b.position.y = floor;
+
+        if (b.velocity.y < 0) {
+          b.velocity.y = -b.velocity.y * b.restitution;
+        }
+
+        const tangent = Math.hypot(
+          b.velocity.x,
+          b.velocity.z
+        );
+
+        const frictionDrop = Math.min(
+          1,
+          b.friction * h * (b.grounded ? 5.5 : 2.2)
+        );
+
+        b.velocity.x *= 1 - frictionDrop;
+        b.velocity.z *= 1 - frictionDrop;
+
+        b.angularVelocity.multiplyScalar(
+          1 - Math.min(1, h * 1.8)
+        );
+
+        b.grounded = true;
+
+        if (Math.abs(b.velocity.y) < 0.45) {
+          b.velocity.y = 0;
+        }
+
+        if (tangent < 0.08) {
+          b.velocity.x = 0;
+          b.velocity.z = 0;
+        }
+      } else {
+        b.grounded = false;
+      }
+
+      b.mesh.position.copy(b.position);
+      b.mesh.quaternion.copy(b.rotation);
+    }
+
+    for (let i = 0; i < this.bodies.length; i++) {
+      const a = this.bodies[i];
+
+      for (let j = i + 1; j < this.bodies.length; j++) {
+        const b = this.bodies[j];
+
+        const delta = b.position.clone().sub(a.position);
+        const ra = a.halfExtents.length() * 0.55;
+        const rb = b.halfExtents.length() * 0.55;
+
+        const dist = delta.length();
+        const penetration = ra + rb - dist;
+
+        if (penetration <= 0) continue;
+
+        const n = dist > 1e-6
+          ? delta.multiplyScalar(1 / dist)
+          : new THREE.Vector3(0, 1, 0);
+
+        const invA = 1 / a.mass;
+        const invB = 1 / b.mass;
+
+        const rel = b.velocity.clone().sub(a.velocity);
+        const vn = rel.dot(n);
+
+        if (vn < 0) {
+          const impulse =
+            -(1 + Math.min(a.restitution, b.restitution)) *
+            vn /
+            (invA + invB);
+
+          a.velocity.addScaledVector(n, -impulse * invA);
+          b.velocity.addScaledVector(n, impulse * invB);
+        }
+
+        const correction =
+          Math.max(0, penetration - 0.002) *
+          0.55 /
+          (invA + invB);
+
+        a.position.addScaledVector(n, -correction * invA);
+        b.position.addScaledVector(n, correction * invB);
+      }
+    }
+
+    for (let i = this.bodies.length - 1; i >= 0; i--) {
+      const b = this.bodies[i];
+
+      if (
+        b.age > 24 ||
+        b.position.y < -30 ||
+        (
+          b.velocity.lengthSq() < 0.002 &&
+          b.grounded &&
+          b.age > 8
+        )
+      ) {
+        this.removeBody(i);
+      }
+    }
+  }
+
+  clear() {
+    while (this.bodies.length) {
+      this.removeBody(this.bodies.length - 1);
+    }
+  }
+
+  dispose() {
+    this.clear();
+    this.scene.remove(this.root);
+  }
+
+  private integrateRotation(body: DebrisPart, dt: number) {
+    const w = body.angularVelocity;
+    const speed = w.length();
+
+    if (speed < 1e-7) return;
+
+    const dq = new THREE.Quaternion().setFromAxisAngle(
+      w.clone().multiplyScalar(1 / speed),
+      speed * dt
+    );
+
+    body.rotation.multiply(dq).normalize();
+
+    w.multiplyScalar(Math.exp(-0.32 * dt));
+  }
+
+  private removeBody(index: number) {
+    const [body] = this.bodies.splice(index, 1);
+
+    if (!body) return;
+
+    this.root.remove(body.mesh);
+    body.mesh.geometry.dispose();
+
+    const material = body.mesh.material;
+
+    if (Array.isArray(material)) {
+      material.forEach((m) => m.dispose());
+    } else {
+      material.dispose();
+    }
+  }
+}
+`;
+
+function normalizeRepositoryPath(path) {
+  const parts = [];
+
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+
+    if (part === "..") {
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+
+  return parts.join("/");
+}
+
+async function fetchRepositorySource(path) {
+  const response = await fetch(
+    REPOSITORY + path,
+    { cache: "no-cache" }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      "Could not download " + path +
+      " (HTTP " + response.status + ")"
+    );
+  }
+
+  return await response.text();
+}
+
+async function buildGameModule() {
+  const esbuildModule = await import(
+    "https://unpkg.com/esbuild-wasm@0.24.2/esm/browser.js"
+  );
+
+  const esbuild = esbuildModule.default || esbuildModule;
+
+  await esbuild.initialize({
+    wasmURL:
+      "https://unpkg.com/esbuild-wasm@0.24.2/esbuild.wasm",
+    worker: false
+  });
+
+  const repositoryPlugin = {
+    name: "repository-typescript-loader",
+
+    setup(build) {
+      build.onResolve(
+        { filter: /.*/ },
+        async (args) => {
+          if (
+            args.path === "three" ||
+            args.path.startsWith("three/")
+          ) {
+            return {
+              path: args.path,
+              external: true
+            };
+          }
+
+          if (args.path.startsWith("http:") ||
+              args.path.startsWith("https:")) {
+            return {
+              path: args.path,
+              external: true
+            };
+          }
+
+          let resolved;
+
+          if (args.namespace === "repo") {
+            const base = args.importer
+              ? args.importer.split("/").slice(0, -1).join("/")
+              : "";
+
+            resolved = normalizeRepositoryPath(
+              base + "/" + args.path
+            );
+          } else {
+            resolved = normalizeRepositoryPath(args.path);
+          }
+
+          if (!/\.[a-zA-Z0-9]+$/.test(resolved)) {
+            resolved += ".ts";
+          }
+
+          return {
+            path: resolved,
+            namespace: "repo"
+          };
+        }
+      );
+
+      build.onLoad(
+        { filter: /.*/, namespace: "repo" },
+        async (args) => {
+          const path = args.path;
+
+          const contents =
+            path === "hybridPhysics.ts"
+              ? hybridPhysicsSource
+              : await fetchRepositorySource(path);
+
+          return {
+            contents,
+            loader: "ts",
+            resolveDir: path.split("/").slice(0, -1).join("/")
+          };
+        }
+      );
+    }
+  };
+
+  const result = await esbuild.build({
+    entryPoints: ["game.ts"],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "browser",
+    target: ["es2020"],
+    sourcemap: false,
+    minify: false,
+    legalComments: "none",
+    plugins: [repositoryPlugin],
+    logLevel: "silent"
+  });
+
+  if (!result.outputFiles || !result.outputFiles.length) {
+    throw new Error("The game bundle was not generated.");
+  }
+
+  return result.outputFiles[0].text;
+}
+
+function setStatus(message) {
+  const status = $("status-text");
+
+  if (status) {
+    status.textContent = message;
+  }
+}
+
+function setInfoText(info) {
+  const speed = game && game.car
+    ? Math.abs(game.car.speed * 3.6)
+    : 0;
+
+  const speedElement = $("speed");
+  const damageElement = $("damage-value");
+  const fpsElement = $("fps-value");
+  const gearElement = $("gear-value");
+
+  if (speedElement) {
+    speedElement.textContent = Math.round(speed);
+  }
+
+  if (damageElement) {
+    damageElement.textContent =
+      Math.round(info.damage || 0) + "%";
+  }
+
+  if (fpsElement) {
+    fpsElement.textContent =
+      Math.round(info.fps || 0);
+  }
+
+  if (gearElement && game && game.car) {
+    const gear = game.car.gear;
+
+    gearElement.textContent =
+      gear < 0 ? "R" :
+      gear === 0 ? "N" :
+      String(gear);
+  }
+
+  const cameraLabel = $("camera-label");
+
+  if (cameraLabel) {
+    cameraLabel.textContent =
+      String(info.cam || "orbit").toUpperCase();
+  }
+}
+
+function clearTouchInput() {
+  sharedTouch.steer = 0;
+  sharedTouch.throttle = 0;
+  sharedTouch.brake = 0;
+  sharedTouch.handbrake = 0;
+}
+
+function connectTouchControls() {
+  const left = $("steer-left");
+  const right = $("steer-right");
+  const gas = $("gas");
+  const brake = $("brake");
+  const handbrake = $("handbrake");
+
+  if (left) {
+    bindHoldButton(
+      left,
+      () => {
+        sharedTouch.steer = -1;
+      },
+      () => {
+        if (sharedTouch.steer < 0) {
+          sharedTouch.steer = 0;
+        }
+      }
+    );
+  }
+
+  if (right) {
+    bindHoldButton(
+      right,
+      () => {
+        sharedTouch.steer = 1;
+      },
+      () => {
+        if (sharedTouch.steer > 0) {
+          sharedTouch.steer = 0;
+        }
+      }
+    );
+  }
+
+  if (gas) {
+    bindHoldButton(
+      gas,
+      () => {
+        sharedTouch.throttle = 1;
+      },
+      () => {
+        sharedTouch.throttle = 0;
+      }
+    );
+  }
+
+  if (brake) {
+    bindHoldButton(
+      brake,
+      () => {
+        sharedTouch.brake = 1;
+      },
+      () => {
+        sharedTouch.brake = 0;
+      }
+    );
+  }
+
+  if (handbrake) {
+    bindHoldButton(
+      handbrake,
+      () => {
+        sharedTouch.handbrake = 1;
+      },
+      () => {
+        sharedTouch.handbrake = 0;
+      }
+    );
+  }
+
+  const gearUp = $("gear-up");
+  const gearDown = $("gear-down");
+
+  if (gearUp) {
+    gearUp.addEventListener("click", () => {
+      if (game) game.shift(1);
+    });
+  }
+
+  if (gearDown) {
+    gearDown.addEventListener("click", () => {
+      if (game) game.shift(-1);
+    });
+  }
+
+  window.addEventListener("blur", clearTouchInput);
+
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.hidden) {
+        clearTouchInput();
+      }
+    }
+  );
+}
+
+function connectTopButtons() {
+  const recover = $("recover-btn");
+
+  if (recover) {
+    recover.addEventListener("click", () => {
+      if (game) {
+        game.respawn(false);
+      }
+    });
+  }
+
+  const camera = $("camera-btn");
+
+  if (camera) {
+    camera.addEventListener("click", () => {
+      if (!game) return;
+
+      game.cycleCamera();
+
+      currentCameraLabel =
+        String(game.camMode).toUpperCase();
+
+      if (cameraLabel) {
+        cameraLabel.textContent = currentCameraLabel;
+      }
+    });
+  }
+
+  const slowMotion = $("slowmo-btn");
+
+  if (slowMotion) {
+    slowMotion.addEventListener("click", () => {
+      if (!game) return;
+
+      currentTimeScale =
+        currentTimeScale === 1 ? 0.35 : 1;
+
+      game.setTimeScale(currentTimeScale);
+
+      slowMotion.classList.toggle(
+        "active",
+        currentTimeScale !== 1
+      );
+
+      slowMotion.textContent =
+        currentTimeScale === 1 ? "SLOW MO" : "NORMAL";
+    });
+  }
+
+  const menuButton = $("menu-btn");
+
+  if (menuButton) {
+    menuButton.addEventListener("click", () => {
+      const menu = $("game-menu");
+
+      if (menu) {
+        menu.classList.toggle("visible");
+      }
+    });
+  }
+
+  const closeMenu = $("menu-close");
+
+  if (closeMenu) {
+    closeMenu.addEventListener("click", () => {
+      const menu = $("game-menu");
+
+      if (menu) {
+        menu.classList.remove("visible");
+      }
+    });
+  }
+
+  const mapSelect = $("map-select");
+
+  if (mapSelect) {
+    mapSelect.addEventListener("change", () => {
+      if (game && mapSelect.value) {
+        game.loadMap(mapSelect.value);
+      }
+    });
+  }
+
+  const vehicleSelect = $("vehicle-select");
+
+  if (vehicleSelect) {
+    vehicleSelect.addEventListener("change", () => {
+      if (game && vehicleSelect.value) {
+        game.loadVehicle(vehicleSelect.value);
+      }
+    });
+  }
+}
+
+async function startSimulation() {
+  if (started) return;
+
+  started = true;
+
+  if (startScreen) {
+    startScreen.style.display = "none";
+  }
+
+  setStatus("Preparing physics engine...");
+
+  try {
+    const bundledCode = await buildGameModule();
+
+    const moduleBlob = new Blob(
+      [bundledCode],
+      { type: "text/javascript" }
+    );
+
+    const moduleUrl = URL.createObjectURL(moduleBlob);
+
+    let gameModule;
+
+    try {
+      gameModule = await import(moduleUrl);
+    } finally {
+      URL.revokeObjectURL(moduleUrl);
+    }
+
+    if (!gameModule || typeof gameModule.Game !== "function") {
+      throw new Error(
+        "The compiled game module does not export Game."
+      );
+    }
+
+    const Game = gameModule.Game;
+
+    game = new Game(worldElement, hudCanvas);
+
+    game.onInfo = (info) => {
+      setInfoText(info);
+    };
+
+    game.initAudio();
+
+    connectTouchControls();
+    connectTopButtons();
+
+    setStatus("Simulation running");
+
+    const errorPanel = $("fatal-error");
+
+    if (errorPanel) {
+      errorPanel.style.display = "none";
+    }
+
+    const startButton = $("start-button");
+
+    if (startButton) {
+      startButton.disabled = true;
+    }
+
+    window.__game = game;
+
+  } catch (error) {
+    started = false;
+
+    showFatalError(error);
+
+    setStatus("Failed to start simulation");
+
+    console.error(
+      "SoftBody Drive initialization error:",
+      error
+    );
+  }
+}
+
+const cameraLabel = $("camera-label");
+
+connectTouchControls();
+
+const startButton =
+  $("start-button") ||
+  (startScreen ? startScreen.querySelector("button") : null);
+
+if (startButton) {
+  startButton.addEventListener("click", startSimulation);
+}
+
+/*
+ * If the start screen has no button, allow starting by tapping it.
+ */
+if (startScreen && !startButton) {
+  startScreen.addEventListener("click", startSimulation);
+}
+
+/*
+ * Keep the touch state safe when the page is hidden or loses focus.
+ */
+window.addEventListener("pagehide", clearTouchInput);
+
+window.addEventListener("resize", () => {
+  if (game && typeof game.resize === "function") {
+    game.resize();
+  }
+});
+
+/*
+ * Prevent accidental browser zoom gestures while using the touch controls.
+ */
+document.addEventListener(
+  "gesturestart",
+  (event) => event.preventDefault(),
+  { passive: false }
+);
+
+document.addEventListener(
+  "gesturechange",
+  (event) => event.preventDefault(),
+  { passive: false }
+);
+
+document.addEventListener(
+  "gestureend",
+  (event) => event.preventDefault(),
+  { passive: false }
+);
+
+</script>
+</body>
+        </html>
