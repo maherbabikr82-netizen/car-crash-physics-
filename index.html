@@ -911,8 +911,7 @@
         <div id="fatal-error-message"></div>
 
       </div>
-
-    </div>
+    </div>    </div>
 
   </div>
 
@@ -969,7 +968,32 @@
         messageElement.textContent =
           error && error.stack
             ? error.stack
-            : String(err/*
+            : String(error);
+      }
+
+      if (fatalError) {
+        fatalError.classList.add("visible");
+        fatalError.style.display = "flex";
+      }
+
+      const loadingText = $("#loading-text");
+      if (loadingText) {
+        loadingText.textContent =
+          "Loading failed. Check the error message.";
+      }
+
+      const startButton = $("#start-button");
+      if (startButton) {
+        startButton.disabled = false;
+        startButton.textContent = "TRY AGAIN";
+      }
+
+      if (startScreen) {
+        startScreen.style.display = "flex";
+      }
+    }
+
+/*
  * Build the original TypeScript game modules in the browser.
  * The result is a single bundled JavaScript module loaded from a Blob URL.
  */
@@ -1417,7 +1441,7 @@ async function buildGameModule() {
 }
 
 function setStatus(message) {
-  const status = $("status-text");
+  const status = $("#status-text");
 
   if (status) {
     status.textContent = message;
@@ -1475,9 +1499,9 @@ function clearTouchInput() {
 function connectTouchControls() {
   const left = $("steer-left");
   const right = $("steer-right");
-  const gas = $("gas");
-  const brake = $("brake");
-  const handbrake = $("handbrake");
+  const gas = $("#gas-button");
+  const brake = $("#brake-button");
+  const handbrake = $("#handbrake-button");
 
   if (left) {
     bindHoldButton(
@@ -1626,7 +1650,7 @@ function connectTopButtons() {
       const menu = $("game-menu");
 
       if (menu) {
-        menu.classList.toggle("visible");
+        menu.classList.toggle("open");
       }
     });
   }
@@ -1638,7 +1662,7 @@ function connectTopButtons() {
       const menu = $("game-menu");
 
       if (menu) {
-        menu.classList.remove("visible");
+        menu.classList.remove("open");
       }
     });
   }
@@ -1669,8 +1693,10 @@ async function startSimulation() {
 
   started = true;
 
-  if (startScreen) {
-    startScreen.style.display = "none";
+  const startButton = $("#start-button");
+  if (startButton) {
+    startButton.disabled = true;
+    startButton.textContent = "LOADING...";
   }
 
   setStatus("Preparing physics engine...");
@@ -1684,7 +1710,6 @@ async function startSimulation() {
     );
 
     const moduleUrl = URL.createObjectURL(moduleBlob);
-
     let gameModule;
 
     try {
@@ -1694,13 +1719,10 @@ async function startSimulation() {
     }
 
     if (!gameModule || typeof gameModule.Game !== "function") {
-      throw new Error(
-        "The compiled game module does not export Game."
-      );
+      throw new Error("The compiled game module does not export Game.");
     }
 
     const Game = gameModule.Game;
-
     game = new Game(worldElement, hudCanvas);
 
     game.onInfo = (info) => {
@@ -1708,22 +1730,24 @@ async function startSimulation() {
     };
 
     game.initAudio();
-
     connectTouchControls();
     connectTopButtons();
 
-    setStatus("Simulation running");
-
-    const errorPanel = $("fatal-error");
-
-    if (errorPanel) {
-      errorPanel.style.display = "none";
+    if (startScreen) {
+      startScreen.style.display = "none";
     }
 
-    const startButton = $("start-button");
+    setStatus("Simulation running");
+
+    const errorPanel = $("#fatal-error");
+    if (errorPanel) {
+      errorPanel.style.display = "none";
+      errorPanel.classList.remove("visible");
+    }
 
     if (startButton) {
       startButton.disabled = true;
+      startButton.textContent = "STARTED";
     }
 
     window.__game = game;
@@ -1731,20 +1755,23 @@ async function startSimulation() {
   } catch (error) {
     started = false;
 
-    showFatalError(error);
+    if (startButton) {
+      startButton.disabled = false;
+      startButton.textContent = "TRY AGAIN";
+    }
 
+    if (startScreen) {
+      startScreen.style.display = "flex";
+    }
+
+    showFatalError(error);
     setStatus("Failed to start simulation");
 
-    console.error(
-      "SoftBody Drive initialization error:",
-      error
-    );
+    console.error("SoftBody Drive initialization error:", error);
   }
 }
 
 const cameraLabel = $("camera-label");
-
-connectTouchControls();
 
 const startButton =
   $("start-button") ||
