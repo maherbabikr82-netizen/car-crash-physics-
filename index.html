@@ -1496,6 +1496,21 @@ function clearTouchInput() {
   sharedTouch.handbrake = 0;
 }
 
+function bindHoldButton(el, onPress, onRelease) {
+  if (!el) return;
+  const press = (e) => {
+    e.preventDefault();
+    if (typeof onPress === "function") onPress();
+  };
+  const release = (e) => {
+    e.preventDefault();
+    if (typeof onRelease === "function") onRelease();
+  };
+  el.addEventListener("pointerdown", press, { passive: false });
+  el.addEventListener("pointerup", release, { passive: false });
+  el.addEventListener("pointercancel", release, { passive: false });
+  el.addEventListener("pointerleave", release, { passive: false });
+}
 function connectTouchControls() {
   const left = $("steer-left");
   const right = $("steer-right");
